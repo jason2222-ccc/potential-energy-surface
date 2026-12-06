@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Potential Energy Surface</title>
+
+  <style>
+    html,
+    body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: Arial, "Noto Sans TC", sans-serif;
+      background: #111827;
+      color: white;
+    }
+
+    #app {
+      width: 100%;
+      height: 100%;
+    }
+
+    #panel {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      z-index: 10;
+      width: 260px;
+      padding: 16px;
+      border-radius: 12px;
+      background: rgba(17, 24, 39, 0.88);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+    }
+
+    #panel h2 {
+      margin-top: 0;
+      font-size: 18px;
+    }
+
+    #panel label {
+      display: block;
+      margin-top: 12px;
+      margin-bottom: 4px;
+      font-size: 13px;
+    }
+
+    #panel input,
+    #panel select,
+    #panel button {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid #4b5563;
+      background: #1f2937;
+      color: white;
+    }
+
+    #panel button {
+      margin-top: 14px;
+      cursor: pointer;
+      background: #2563eb;
+      border: none;
+    }
+
+    #panel button:hover {
+      background: #1d4ed8;
+    }
+
+    #formula {
+      margin-top: 12px;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="app"></div>
+
+  <div id="panel">
+    <h2>3D Potential Energy Surface</h2>
+
+    <label for="model">Potential model</label>
+    <select id="model">
+      <option value="doubleWell">Double-well surface</option>
+      <option value="gaussian">Two Gaussian wells</option>
+      <option value="mullerBrown">Müller–Brown-like surface</option>
+    </select>
+
+    <label for="resolution">
+      Grid resolution:
+      <span id="resolutionValue">80</span>
+    </label>
+    <input
+      id="resolution"
+      type="range"
+      min="30"
+      max="150"
+      value="80"
+    />
+
+    <label for="verticalScale">
+      Vertical scale:
+      <span id="verticalScaleValue">1.0</span>
+    </label>
+    <input
+      id="verticalScale"
+      type="range"
+      min="0.2"
+      max="3.0"
+      step="0.1"
+      value="1.0"
+    />
+
+    <button id="resetCamera">Reset camera</button>
+
+    <div id="formula">
+      Drag to rotate<br />
+      Scroll to zoom<br />
+      Right-click drag to pan
+    </div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.161.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.161.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    let scene;
+    let camera;
+    let renderer;
+    let controls;
+    let surfaceMesh;
+    let axesHelper;
+
+    const app = document.getElementById("app");
+    const modelSelect = document.getElementById("model");
+    const resolutionInput = document.getElementById("resolution");
+    const verticalScaleInput = document.getElementById("verticalScale");
+    const resolutionValue = document.getElementById("resolutionValue");
+    const verticalScaleValue = document.getElementById("verticalScaleValue");
+    const resetCameraButton = document.getElementById("resetCamera");
+
+    const domain = {
+      xmin: -3.0,
+      xmax: 3.0,
+      ymin: -3.0,
+      ymax: 3.0
+    };
+
+    function init() {
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x111827);
+
+      camera = new THREE.PerspectiveCamera(
+        45,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        1000
+      );
+
+      camera.position.set(7, 6, 7);
+
+      renderer = new THREE.WebGLRenderer({
+        antialias: true
+      });
+
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      app.appendChild(renderer.domElement);
+
+      controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.target.set(0, 0, 0);
+
+      const ambientLight = new THREE.AmbientLight(0xffffff, 1.2);
+      scene.add(ambientLight);
+
+      const directionalLight = new THREE.DirectionalLight(0xffffff, 2.0);
+      directionalLight.position.set(5, 8, 5);
+      scene.add(directionalLight);
+
+      axesHelper = new THREE.AxesHelper(4.0);
+      scene.add(axesHelper);
+
+      createSurface();
+
+      window.addEventListener("resize", onWindowResize);
+
+      modelSelect.addEventListener("change", createSurface);
+
+      resolutionInput.addEventListener("input", () => {
+        resolutionValue.textContent = resolutionInput.value;
+        createSurface();
+      });
+
+      verticalScaleInput.addEventListener("input", () => {
+        verticalScaleValue.textContent = verticalScaleInput.value;
+        createSurface();
+      });
+
+      resetCameraButton.addEventListener("click", resetCamera);
+
+      animate();
+    }
+
+    function potentialEnergy(x, y) {
+      const model = modelSelect.value;
+
+      if (model === "doubleWell") {
+        const a = 1.0;
+        const b = 0.5;
+        const c = 0.2;
+
+        return (
+          a * Math.pow(x * x - 1.0, 2.0)
+          + b * y * y
+          + c * x * y
+        );
+      }
+
+      if (model === "gaussian") {
+        const well1 =
+          -2.2 *
+          Math.exp(
+            -(
+              Math.pow(x + 1.2, 2) +
+              Math.pow(y + 0.8, 2)
+            ) / 0.5
+          );
+
+        const well2 =
+          -1.8 *
+          Math.exp(
+            -(
+              Math.pow(x - 1.1, 2) +
+              Math.pow(y - 0.6, 2)
+            ) / 0.7
+          );
+
+        const background = 0.12 * (x * x + y * y);
+
+        return well1 + well2 + background;
+      }
+
+      if (model === "mullerBrown") {
+        const A = [-200, -100, -170, 15];
+        const a = [-1, -1, -6.5, 0.7];
+        const b = [0, 0, 11, 0.6];
+        const c = [-10, -10, -6.5, 0.7];
+        const x0 = [1, 0, -0.5, -1];
+        const y0 = [0, 0.5, 1.5, 1];
+
+        let value = 0;
+
+        for (let i = 0; i < 4; i++) {
+          const dx = x - x0[i];
+          const dy = y - y0[i];
+
+          value += A[i] * Math.exp(
+            a[i] * dx * dx +
+            b[i] * dx * dy +
+            c[i] * dy * dy
+          );
+        }
+
+        return value / 100.0;
+      }
+
+      return 0;
+    }
+
+    function createSurface() {
+      if (surfaceMesh) {
+        scene.remove(surfaceMesh);
+        surfaceMesh.geometry.dispose();
+        surfaceMesh.material.dispose();
+      }
+
+      const resolution = Number(resolutionInput.value);
+      const verticalScale = Number(verticalScaleInput.value);
+
+      const vertexCount = (resolution + 1) * (resolution + 1);
+      const positions = new Float32Array(vertexCount * 3);
+      const colors = new Float32Array(vertexCount * 3);
+
+      const values = [];
+
+      let minValue = Infinity;
+      let maxValue = -Infinity;
+
+      for (let j = 0; j <= resolution; j++) {
+        const y =
+          domain.ymin +
+          (domain.ymax - domain.ymin) * j / resolution;
+
+        for (let i = 0; i <= resolution; i++) {
+          const x =
+            domain.xmin +
+            (domain.xmax - domain.xmin) * i / resolution;
+
+          const value = potentialEnergy(x, y);
+
+          values.push({
+            x,
+            y,
+            value
+          });
+
+          minValue = Math.min(minValue, value);
+          maxValue = Math.max(maxValue, value);
+        }
+      }
+
+      const range = maxValue - minValue || 1;
+
+      for (let index = 0; index < values.length; index++) {
+        const point = values[index];
+
+        const px = point.x;
+        const py = point.value * verticalScale;
+        const pz = point.y;
+
+        positions[index * 3 + 0] = px;
+        positions[index * 3 + 1] = py;
+        positions[index * 3 + 2] = pz;
+
+        const normalized =
+          (point.value - minValue) / range;
+
+        const color = energyColor(normalized);
+
+        colors[index * 3 + 0] = color.r;
+        colors[index * 3 + 1] = color.g;
+        colors[index * 3 + 2] = color.b;
+      }
+
+      const indices = [];
+
+      for (let j = 0; j < resolution; j++) {
+        for (let i = 0; i < resolution; i++) {
+          const topLeft = j * (resolution + 1) + i;
+          const topRight = topLeft + 1;
+          const bottomLeft = (j + 1) * (resolution + 1) + i;
+          const bottomRight = bottomLeft + 1;
+
+          indices.push(
+            topLeft,
+            bottomLeft,
+            topRight,
+
+            topRight,
+            bottomLeft,
+            bottomRight
+          );
+        }
+      }
+
+      const geometry = new THREE.BufferGeometry();
+
+      geometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(positions, 3)
+      );
+
+      geometry.setAttribute(
+        "color",
+        new THREE.BufferAttribute(colors, 3)
+      );
+
+      geometry.setIndex(indices);
+      geometry.computeVertexNormals();
+
+      const material = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        roughness: 0.65,
+        metalness: 0.05,
+        wireframe: false
+      });
+
+      surfaceMesh = new THREE.Mesh(geometry, material);
+      scene.add(surfaceMesh);
+    }
+
+    function energyColor(t) {
+      const color = new THREE.Color();
+
+      // 低能量：藍色；中間：綠色；高能量：紅色
+      color.setHSL(
+        0.68 - 0.68 * t,
+        0.85,
+        0.5
+      );
+
+      return color;
+    }
+
+    function resetCamera() {
+      camera.position.set(7, 6, 7);
+      controls.target.set(0, 0, 0);
+      controls.update();
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+
+      renderer.setSize(
+        window.innerWidth,
+        window.innerHeight
+      );
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    init();
+  </script>
+</body>
+</html>
